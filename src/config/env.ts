@@ -18,6 +18,13 @@ const bool = z
 
 const port = z.coerce.number().int().min(1).max(65535);
 
+/** A number that may be left blank in .env (blank = not set). */
+const optionalNumber = (min: number, max: number) =>
+  z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().min(min).max(max).optional(),
+  );
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
@@ -36,6 +43,16 @@ const EnvSchema = z.object({
 
   TELEGRAM_CUSTOMER_BOT_TOKEN: z.string().default(''),
   TELEGRAM_ADMIN_BOT_TOKEN: z.string().default(''),
+  /** Comma-separated Telegram chat ids allowed to use the admin bot and receive kitchen alerts. */
+  TELEGRAM_ADMIN_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => /^-?\d+$/.test(x)),
+    ),
   TELEGRAM_WEBHOOK_SECRET: z.string().default(''),
   TELEGRAM_MODE: z.enum(['polling', 'webhook']).default('polling'),
   /** Override for tests/mocks only. */
@@ -44,6 +61,12 @@ const EnvSchema = z.object({
   PAYSTACK_SECRET_KEY: z.string().default(''),
   PAYSTACK_PUBLIC_KEY: z.string().default(''),
   PAYSTACK_BASE_URL: z.url().default('https://api.paystack.co'),
+
+  /** The single kitchen: pickup point for every delivery (see config/kitchen.ts). */
+  KITCHEN_ADDRESS: z.string().default(''),
+  KITCHEN_PHONE: z.string().default(''),
+  KITCHEN_LATITUDE: optionalNumber(-90, 90),
+  KITCHEN_LONGITUDE: optionalNumber(-180, 180),
 
   DELIVERY_PROVIDER: z.enum(['manual', 'kwik', 'mock']).default('manual'),
   KWIK_API_KEY: z.string().default(''),

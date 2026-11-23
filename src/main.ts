@@ -10,6 +10,7 @@
  * the server (stop accepting), drains background work, then closes the pool.
  */
 import { TelegramAdapter } from './channels/telegram/adapter.js';
+import { ADMIN_COMMANDS, createAdminBot } from './channels/telegram/admin-bot.js';
 import { TelegramClient } from './channels/telegram/client.js';
 import {
   installWebhook,
@@ -103,11 +104,48 @@ async function main(): Promise<void> {
     );
   }
 
+  // --- kitchen admin bot (one bot, one admin role) --------------------------------
+  let adminPoller: TelegramPoller | null = null;
+  const admin = createAdminBot(
+    core,
+    {
+      token: env.TELEGRAM_ADMIN_BOT_TOKEN,
+      chatIds: env.TELEGRAM_ADMIN_CHAT_IDS,
+      baseUrl: env.TELEGRAM_API_BASE_URL,
+      manualDispatch: env.DELIVERY_PROVIDER === 'manual',
+    },
+    app.log,
+    (token, baseUrl) => new TelegramClient({ token, baseUrl }),
+  );
+  if (admin) {
+    if (env.TELEGRAM_MODE === 'webhook') {
+      const path = registerTelegramWebhook(app, {
+        label: 'admin',
+        botToken: env.TELEGRAM_ADMIN_BOT_TOKEN,
+        secret: env.INTERNAL_API_SECRET,
+        webhookSecretToken: env.TELEGRAM_WEBHOOK_SECRET,
+        dispatcher: admin.bot,
+      });
+      if (runTelegram) {
+        await installWebhook(
+          admin.client,
+          env.PUBLIC_BASE_URL,
+          path,
+          env.TELEGRAM_WEBHOOK_SECRET,
+          ADMIN_COMMANDS,
+        );
+      }
+    } else if (!args.has('--http') && !args.has('--worker')) {
+      adminPoller = new TelegramPoller(admin.client, admin.bot, app.log, 25, ADMIN_COMMANDS);
+    }
+  }
+
   // --- lifecycle ---------------------------------------------------------------
   const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, 'shutting down');
     try {
       if (poller) await poller.stop();
+      if (adminPoller) await adminPoller.stop();
       await app.close(); // also drains background work (onClose hook)
       await pool.end();
       process.exit(0);
@@ -130,6 +168,10 @@ async function main(): Promise<void> {
       { username: me.username },
       `telegram customer bot polling — https://t.me/${me.username ?? ''}`,
     );
+  }
+  if (adminPoller) {
+    await adminPoller.start();
+    app.log.info('telegram admin bot polling');
   }
   // Finish anything a previous process left half-done.
   const replayed = await core.payments.replayUnprocessedEvents();

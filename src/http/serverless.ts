@@ -24,6 +24,7 @@ import { Client } from 'pg';
 import { z } from 'zod';
 
 import { TelegramAdapter } from '../channels/telegram/adapter.js';
+import { ADMIN_COMMANDS, createAdminBot } from '../channels/telegram/admin-bot.js';
 import { TelegramClient } from '../channels/telegram/client.js';
 import { installWebhook, registerTelegramWebhook } from '../channels/telegram/runner.js';
 import { ChannelDispatcher } from '../channels/dispatcher.js';
@@ -139,6 +140,27 @@ async function build(env: Env): Promise<FastifyInstance> {
     });
   }
 
+  const admin = createAdminBot(
+    core,
+    {
+      token: env.TELEGRAM_WEBHOOK_SECRET ? env.TELEGRAM_ADMIN_BOT_TOKEN : '',
+      chatIds: env.TELEGRAM_ADMIN_CHAT_IDS,
+      baseUrl: env.TELEGRAM_API_BASE_URL,
+      manualDispatch: env.DELIVERY_PROVIDER === 'manual',
+    },
+    app.log,
+    (token, baseUrl) => new TelegramClient({ token, baseUrl }),
+  );
+  const adminPath = admin
+    ? registerTelegramWebhook(app, {
+        label: 'admin',
+        botToken: env.TELEGRAM_ADMIN_BOT_TOKEN,
+        secret: env.INTERNAL_API_SECRET,
+        webhookSecretToken: env.TELEGRAM_WEBHOOK_SECRET,
+        dispatcher: admin.bot,
+      })
+    : null;
+
   // Piggyback maintenance after each webhook, inline (see file header).
   app.addHook('onResponse', (req, _reply, done) => {
     if (req.url.startsWith('/webhooks/')) {
@@ -220,7 +242,19 @@ async function build(env: Env): Promise<FastifyInstance> {
       return reply.status(400).send({ error: 'telegram not configured' });
     await installWebhook(telegram, env.PUBLIC_BASE_URL, telegramPath, env.TELEGRAM_WEBHOOK_SECRET);
     const me = await telegram.getMe();
-    return { webhook: 'installed', bot: `https://t.me/${me.username ?? ''}` };
+    let adminBot = 'not configured (TELEGRAM_ADMIN_BOT_TOKEN + TELEGRAM_ADMIN_CHAT_IDS)';
+    if (admin && adminPath) {
+      await installWebhook(
+        admin.client,
+        env.PUBLIC_BASE_URL,
+        adminPath,
+        env.TELEGRAM_WEBHOOK_SECRET,
+        ADMIN_COMMANDS,
+      );
+      const adminMe = await admin.client.getMe();
+      adminBot = `https://t.me/${adminMe.username ?? ''}`;
+    }
+    return { webhook: 'installed', bot: `https://t.me/${me.username ?? ''}`, adminBot };
   });
 
   // Asks Paystack to create a ₦100 checkout the same way a real order does and shows the
