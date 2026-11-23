@@ -123,7 +123,11 @@ export class PaymentService {
     event: ProviderEvent,
   ): Promise<SettleOutcome | undefined> {
     let outcome: SettleOutcome | undefined;
-    if (event.eventType === 'charge.success' && event.reference) {
+    // Success and failure are both only hints: verify with the gateway decides what happened.
+    if (
+      (event.eventType === 'charge.success' || event.eventType === 'charge.failed') &&
+      event.reference
+    ) {
       outcome = await this.verifyAndSettle(event.reference, { type: 'provider', id: 'paystack' });
     }
     await this.uow.transaction((tx) =>

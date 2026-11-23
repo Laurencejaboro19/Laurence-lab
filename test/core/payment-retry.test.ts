@@ -79,8 +79,16 @@ run('payments — receipt, declined card and fresh link, admin alerts', () => {
     const first = await w.placeOrder(c.id, c.actor, [{ slug: 'jollof-rice', qty: 2 }]);
     expect(attemptOf(first.reference)).toBe(1);
 
+    // A charge.failed webhook is a hint like any other: verify decides. The sweep
+    // verifying the same reference again must not tell the customer twice.
     w.gateway.willVerify(first.reference, { status: 'failed' });
-    expect(await w.core.payments.verifyAndSettle(first.reference, SYSTEM)).toBe('not_successful');
+    const hint = await w.core.payments.processProviderEvent({
+      provider: 'paystack',
+      eventType: 'charge.failed',
+      reference: first.reference,
+      payloadRedacted: { event: 'charge.failed', data: { id: 7, status: 'failed' } },
+    });
+    expect(hint).toEqual({ deduped: false, outcome: 'not_successful' });
     expect(await w.core.payments.verifyAndSettle(first.reference, SYSTEM)).toBe('not_successful');
     const declined = sent.filter(
       (s) => s.chat === 'tg-retry' && bodyOf(s.message).includes('did not go through'),

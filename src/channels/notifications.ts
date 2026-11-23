@@ -148,7 +148,7 @@ export class CustomerNotifier {
       refund: order.paidAt
         ? t(lang, 'refunded', { amount: formatNaira(order.totalKobo), ref: order.publicRef })
         : '',
-    })}${track}`;
+    }).replace(' ()', '')}${track}`;
     const message: OutboundMessage = {
       kind: 'text',
       body: { text: body, bold: [order.publicRef] },
