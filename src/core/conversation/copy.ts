@@ -87,6 +87,13 @@ const en = {
   ready_pickup: '✅ Order {ref} is ready for pickup.',
   dispatched: '🛵 Order {ref} is on the way!',
   dispatched_rider: '🛵 Order {ref} is on the way with {rider} ({phone}).',
+  delivery_booked: '🛵 A rider has been booked for order {ref}.',
+  rider_assigned: '🛵 Your rider for order {ref} is {rider} ({phone}).',
+  track_line: 'Track your delivery: {url}',
+  delivery_delay:
+    '⏳ Order {ref} is ready, but finding a rider is taking a little longer than usual. We are on it and will update you — there is nothing you need to do.',
+  delivery_issue:
+    '⚠️ There is a problem with the delivery of order {ref}. Our team is sorting it out and will contact you shortly.',
   delivered: '🎉 Order {ref} delivered. Enjoy your meal! Reply with any feedback.',
   rejected: '😔 We could not take order {ref}: {reason}. A full refund is on its way.',
   cancelled_notice: 'Order {ref} was cancelled. {refund}',
@@ -179,6 +186,13 @@ const pcm: Record<CopyKey, string> = {
   ready_pickup: '✅ Order {ref} don ready make you come carry am.',
   dispatched: '🛵 Order {ref} don dey road!',
   dispatched_rider: '🛵 Order {ref} don dey road with {rider} ({phone}).',
+  delivery_booked: '🛵 We don book rider for order {ref}.',
+  rider_assigned: '🛵 Your rider for order {ref} na {rider} ({phone}).',
+  track_line: 'Follow your delivery: {url}',
+  delivery_delay:
+    '⏳ Order {ref} don ready, but to find rider dey take small time. We dey on am and we go update you — you no need do anything.',
+  delivery_issue:
+    '⚠️ Wahala dey with the delivery of order {ref}. Our people dey sort am and dem go reach you soon.',
   delivered: '🎉 Order {ref} don land. Enjoy! Tell us how e be.',
   rejected: '😔 We no fit do order {ref}: {reason}. Your money go come back full.',
   expired: '⌛ Order {ref} don expire because payment no complete. Press Menu to order again.',

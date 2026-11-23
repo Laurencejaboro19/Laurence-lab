@@ -26,6 +26,18 @@ export class CustomerNotifier {
       if (event.type === 'order.transitioned')
         await this.onTransition(event.orderId, event.to, event.reason);
       else if (event.type === 'payment.failed') await this.onPaymentFailed(event.orderId);
+      else if (event.type === 'delivery.updated') {
+        // Pickup and later steps are announced by the order transition they cause.
+        if (event.status === 'requested' || event.status === 'assigned')
+          await this.onDelivery(event.orderId, event.status === 'assigned');
+      } else if (event.type === 'delivery.problem' && event.tellCustomer) {
+        await this.simple(
+          event.orderId,
+          event.kind === 'booking_failed' || event.kind === 'no_rider'
+            ? 'delivery_delay'
+            : 'delivery_issue',
+        );
+      }
     } catch (err) {
       this.log.error({ err, event }, 'notification failed');
     }
@@ -42,8 +54,10 @@ export class CustomerNotifier {
         : null;
       const payment =
         to === 'PAID' ? await this.core.repos.payments.findSuccessfulForOrder(tx, orderId) : null;
+      const delivery = to === 'DISPATCHED' ? await this.core.delivery.forOrder(tx, orderId) : null;
       return {
         payment,
+        delivery,
         order,
         lang: customer?.language ?? ('en' as const),
         identities: identities.filter((i) => !i.unreachableAt),
@@ -97,7 +111,7 @@ export class CustomerNotifier {
         key = order.fulfilment === 'pickup' ? 'ready_pickup' : 'ready';
         break;
       case 'DISPATCHED':
-        key = 'dispatched';
+        key = data.delivery?.riderName ? 'dispatched_rider' : 'dispatched';
         break;
       case 'DELIVERED':
         key = 'delivered';
@@ -123,13 +137,18 @@ export class CustomerNotifier {
       case 'AWAITING_PAYMENT':
         return;
     }
-    const body = t(lang, key, {
+    const track = data.delivery?.trackingUrl
+      ? `\n${t(lang, 'track_line', { url: data.delivery.trackingUrl })}`
+      : '';
+    const body = `${t(lang, key, {
       ...vars,
       ...receipt,
+      rider: data.delivery?.riderName ?? '',
+      phone: data.delivery?.riderPhone ?? '',
       refund: order.paidAt
         ? t(lang, 'refunded', { amount: formatNaira(order.totalKobo), ref: order.publicRef })
         : '',
-    });
+    })}${track}`;
     const message: OutboundMessage = {
       kind: 'text',
       body: { text: body, bold: [order.publicRef] },
@@ -158,6 +177,60 @@ export class CustomerNotifier {
         bold: [data.order.publicRef],
       },
       choices: [{ label: t(data.lang, 'pay_again'), actionId: `order:pay:${data.order.id}` }],
+    });
+  }
+
+  /** A rider was booked or assigned: name, phone and the tracking link when the partner gave them. */
+  private async onDelivery(orderId: string, assigned: boolean): Promise<void> {
+    const data = await this.audience(orderId);
+    if (!data) return;
+    const task = await this.core.uow.transaction((tx) => this.core.delivery.forOrder(tx, orderId));
+    if (!task) return;
+    // "Booked" is only worth a message when it comes with something to tap.
+    if (!assigned && !task.trackingUrl) return;
+    const ref = data.order.publicRef;
+    const head =
+      assigned && task.riderName
+        ? t(data.lang, 'rider_assigned', {
+            ref,
+            rider: task.riderName,
+            phone: task.riderPhone ?? '',
+          }).replace(' ()', '')
+        : t(data.lang, 'delivery_booked', { ref });
+    const track = task.trackingUrl
+      ? `\n${t(data.lang, 'track_line', { url: task.trackingUrl })}`
+      : '';
+    await this.send(data.identities, {
+      kind: 'text',
+      body: { text: `${head}${track}`, bold: [ref] },
+    });
+  }
+
+  private async simple(orderId: string, key: CopyKey): Promise<void> {
+    const data = await this.audience(orderId);
+    if (!data) return;
+    await this.send(data.identities, {
+      kind: 'text',
+      body: {
+        text: t(data.lang, key, { ref: data.order.publicRef }),
+        bold: [data.order.publicRef],
+      },
+    });
+  }
+
+  private async audience(
+    orderId: string,
+  ): Promise<{ order: Order; lang: 'en' | 'pcm'; identities: StoredIdentity[] } | null> {
+    return this.core.uow.transaction(async (tx) => {
+      const order = await this.core.repos.orders.findById(tx, orderId);
+      if (!order) return null;
+      const customer = await this.core.repos.customers.findById(tx, order.customerId);
+      const identities = await this.core.repos.customers.identitiesOf(tx, order.customerId);
+      return {
+        order,
+        lang: customer?.language ?? 'en',
+        identities: identities.filter((i) => !i.unreachableAt),
+      };
     });
   }
 

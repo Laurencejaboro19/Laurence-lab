@@ -31,6 +31,7 @@ import {
 } from './plugins.js';
 import { paystackReturnPage, registerAppV1 } from './routes/app/v1/index.js';
 import { registerInternalV1 } from './routes/internal/v1/index.js';
+import { registerDeliveryWebhook } from './routes/webhooks/delivery.js';
 import { registerPaystackWebhook } from './routes/webhooks/paystack.js';
 
 export interface ServerOptions {
@@ -235,6 +236,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     background: app.background,
     enforceSourceIps: opts.enforcePaystackIps ?? false,
   });
+  registerDeliveryWebhook(app, { background: app.background });
 
   app.addHook('onClose', async () => {
     await app.background.drain();

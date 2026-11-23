@@ -718,7 +718,23 @@ export class ConversationEngine {
     const cart = await this.core.cart.getOrCreate(s.tx, s.actor, s.customer.id);
     const saved = text(t(s.lang, 'address_saved', { label: address.label, zone: zoneName }));
     if (cart.lines.length === 0) return { messages: [saved, ...this.mainMenu(s)] };
-    return { messages: [saved, ...(await this.summary(s)).messages] };
+    if (!this.core.delivery.provider.quotesLive)
+      return { messages: [saved, ...(await this.summary(s)).messages] };
+    // The delivery partner prices this address over the network, so the summary is built
+    // after this transaction has committed: quote first, then a fresh one for the totals.
+    const core = this.core;
+    return {
+      messages: [saved],
+      after: async () => {
+        await core.delivery.refreshCartQuote(s.customer.id);
+        return core.uow.transaction(async (tx) => {
+          const conv = await core.repos.conversations.lock(tx, s.identity.id);
+          const outcome = await this.summary({ ...s, tx, conv });
+          await core.repos.conversations.save(tx, conv);
+          return outcome.messages;
+        });
+      },
+    };
   }
 
   private async summary(s: Session): Promise<Outcome> {

@@ -57,6 +57,10 @@ export class AdminNotifier {
         case 'payment.flagged':
           await this.paymentFlag(event.orderId, event.kind, event.details);
           break;
+        case 'delivery.problem':
+          await this.deliveryProblem(event);
+          break;
+        case 'delivery.updated':
         case 'order.payment_initialised':
         case 'payment.failed':
         case 'refund.requested':
@@ -69,13 +73,35 @@ export class AdminNotifier {
     }
   }
 
-  private async orderCard(orderId: string, heading: string): Promise<void> {
+  private async orderCard(orderId: string, heading: string, manualDispatch = false): Promise<void> {
     const order = await this.core.uow.transaction((tx) =>
       this.core.repos.orders.findById(tx, orderId),
     );
     if (!order) return;
     for (const chatId of this.bot.chatIds)
-      await this.bot.sendOrder(chatId, order.publicRef, heading);
+      await this.bot.sendOrder(chatId, order.publicRef, heading, manualDispatch);
+  }
+
+  private async deliveryProblem(
+    event: Extract<DomainEvent, { type: 'delivery.problem' }>,
+  ): Promise<void> {
+    const what: Record<typeof event.kind, string> = {
+      booking_failed: `could not book a rider (attempt ${String(event.attempt)})`,
+      no_rider: 'the delivery partner has no rider available',
+      failed: 'the delivery FAILED after pickup',
+      cancelled_by_partner: 'the delivery partner CANCELLED after pickup',
+      cancel_failed: 'the order was cancelled but the rider booking could NOT be cancelled',
+    };
+    const next = event.escalated
+      ? event.kind === 'cancel_failed'
+        ? 'Cancel the rider in the delivery partner dashboard.'
+        : 'The order is still paid and open. Arrange a rider by hand, then use the buttons below.'
+      : 'The order is still paid and open. Retrying automatically — nothing to do yet.';
+    await this.orderCard(
+      event.orderId,
+      `🚨 Delivery problem: ${what[event.kind]}.\n${event.detail.slice(0, 200)}\n${next}`,
+      event.escalated && event.kind !== 'cancel_failed',
+    );
   }
 
   private async paymentFlag(

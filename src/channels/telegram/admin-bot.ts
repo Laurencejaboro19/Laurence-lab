@@ -219,9 +219,14 @@ export class AdminBot implements UpdateSink {
   }
 
   /** Sends an order card with the buttons valid for its current status. */
-  async sendOrder(chatId: string, ref: string, heading?: string): Promise<void> {
+  async sendOrder(
+    chatId: string,
+    ref: string,
+    heading?: string,
+    forceManualDispatch = false,
+  ): Promise<void> {
     const { order, phone } = await this.core.uow.transaction((tx) => this.loadOrder(tx, ref));
-    const buttons = orderActions(order, this.opts.manualDispatch);
+    const buttons = orderActions(order, this.opts.manualDispatch || forceManualDispatch);
     await this.client.sendMessage({
       chat_id: chatId,
       text: `${heading ? `${escapeHtml(heading)}\n\n` : ''}${orderText(order, phone)}`,

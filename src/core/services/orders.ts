@@ -84,6 +84,12 @@ export class OrderService {
     private readonly clock: Clock,
   ) {}
 
+  /**
+   * Runs before checkout opens its first transaction — the place for network work
+   * the price depends on (the delivery partner's quote). Set by the composition root.
+   */
+  beforeCheckout: ((customerId: string) => Promise<void>) | null = null;
+
   // -------------------------------------------------------------------------
   // Checkout
   // -------------------------------------------------------------------------
@@ -95,6 +101,7 @@ export class OrderService {
     opts: { callbackUrl?: string; chatId?: string } = {},
   ): Promise<CheckoutResult> {
     if (actor.type === 'customer' && actor.id !== customerId) throw forbidden('not your cart');
+    if (this.beforeCheckout) await this.beforeCheckout(customerId);
 
     const placed = await this.uow.transaction(async (tx) => {
       const customer = await this.customers.findById(tx, customerId);

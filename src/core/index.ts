@@ -8,6 +8,8 @@ import type {
   Clock,
   ConversationRepository,
   CustomerRepository,
+  DeliveryProvider,
+  DeliveryRepository,
   EventBus,
   IdempotencyRepository,
   InventoryRepository,
@@ -24,6 +26,7 @@ import { systemClock } from './ports/index.js';
 import { CartService } from './services/cart.js';
 import { CatalogService } from './services/catalog.js';
 import { CustomerService } from './services/customers.js';
+import { DeliveryService, ManualDeliveryProvider } from './services/delivery.js';
 import { OrderService } from './services/orders.js';
 import { PaymentService } from './services/payments.js';
 import { SettingsService } from './services/settings.js';
@@ -41,6 +44,7 @@ export interface CoreRepositories {
   audit: AuditRepository;
   idempotency: IdempotencyRepository;
   conversations: ConversationRepository;
+  deliveries: DeliveryRepository;
 }
 
 export interface CoreDeps {
@@ -49,6 +53,8 @@ export interface CoreDeps {
   gateway: PaymentGateway;
   events: EventBus;
   clock?: Clock;
+  /** The one delivery partner; defaults to manual dispatch (zone fees, staff-driven). */
+  deliveryProvider?: DeliveryProvider;
 }
 
 export interface Core {
@@ -63,6 +69,7 @@ export interface Core {
   cart: CartService;
   orders: OrderService;
   payments: PaymentService;
+  delivery: DeliveryService;
 }
 
 export function createCore(deps: CoreDeps): Core {
@@ -78,6 +85,7 @@ export function createCore(deps: CoreDeps): Core {
     repos.zones,
     repos.promos,
     settings,
+    clock,
   );
   const orders = new OrderService(
     deps.uow,
@@ -103,6 +111,22 @@ export function createCore(deps: CoreDeps): Core {
     deps.events,
     clock,
   );
+  const delivery = new DeliveryService(
+    deps.uow,
+    repos.deliveries,
+    repos.orders,
+    orders,
+    repos.customers,
+    repos.carts,
+    deps.deliveryProvider ?? new ManualDeliveryProvider(),
+    repos.audit,
+    deps.events,
+    clock,
+  );
+  // Checkout re-asks the partner for a fee when the cart's quote has gone stale.
+  orders.beforeCheckout = async (customerId) => {
+    await delivery.refreshCartQuote(customerId, { onlyIfStale: true });
+  };
   return {
     uow: deps.uow,
     repos,
@@ -115,5 +139,6 @@ export function createCore(deps: CoreDeps): Core {
     cart,
     orders,
     payments,
+    delivery,
   };
 }

@@ -69,8 +69,13 @@ const EnvSchema = z.object({
   KITCHEN_LONGITUDE: optionalNumber(-180, 180),
 
   DELIVERY_PROVIDER: z.enum(['manual', 'kwik', 'mock']).default('manual'),
-  KWIK_API_KEY: z.string().default(''),
+  /** Shared secret the delivery partner must present on its webhook calls. */
+  DELIVERY_WEBHOOK_SECRET: z.string().default(''),
+  /** Kwik signs in with the merchant account, not an API key. */
   KWIK_BASE_URL: z.string().default(''),
+  KWIK_DOMAIN_NAME: z.string().default(''),
+  KWIK_EMAIL: z.string().default(''),
+  KWIK_PASSWORD: z.string().default(''),
 
   GEOCODER_PROVIDER: z.enum(['none', 'google', 'nominatim']).default('none'),
   GOOGLE_MAPS_API_KEY: z.string().default(''),

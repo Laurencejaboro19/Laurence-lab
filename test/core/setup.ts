@@ -3,7 +3,7 @@ import { Client } from 'pg';
 import { createCore, type Core } from '../../src/core/index.js';
 import { InMemoryEventBus } from '../../src/core/events/in-memory.js';
 import { kobo } from '../../src/core/domain/money.js';
-import type { Actor, Clock } from '../../src/core/ports/index.js';
+import type { Actor, Clock, DeliveryProvider } from '../../src/core/ports/index.js';
 import { createPool, PgUnitOfWork } from '../../src/db/client.js';
 import { createRepositories } from '../../src/db/repositories/index.js';
 import { seed } from '../../src/db/seed.js';
@@ -73,7 +73,9 @@ export const KITCHEN: Actor = { type: 'staff', id: 'staff-kitchen', role: 'kitch
 export const DISPATCH: Actor = { type: 'staff', id: 'staff-dispatch', role: 'dispatch' };
 export const SUPPORT: Actor = { type: 'staff', id: 'staff-support', role: 'support' };
 
-export async function createTestWorld(): Promise<TestWorld> {
+export async function createTestWorld(
+  opts: { deliveryProvider?: DeliveryProvider } = {},
+): Promise<TestWorld> {
   if (!TEST_MIGRATE_URL || !TEST_RUNTIME_URL) throw new Error('DATABASE_URL_TEST* not set');
   await resetDatabase();
   const seedClient = new Client({ connectionString: TEST_RUNTIME_URL });
@@ -91,7 +93,14 @@ export async function createTestWorld(): Promise<TestWorld> {
   });
   const gateway = new MockPaymentGateway();
   const clock = new FakeClock();
-  const core = createCore({ uow, repos: createRepositories(), gateway, events, clock });
+  const core = createCore({
+    uow,
+    repos: createRepositories(),
+    gateway,
+    events,
+    clock,
+    ...(opts.deliveryProvider ? { deliveryProvider: opts.deliveryProvider } : {}),
+  });
 
   let n = 0;
   const world: TestWorld = {
