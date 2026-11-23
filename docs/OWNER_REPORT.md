@@ -4,6 +4,47 @@ Plain-language status after each phase. Newest first.
 
 ---
 
+## Single kitchen, Paystack only, delivery partner layer (branch `feat/single-kitchen-paystack-delivery`, 2026-11-23)
+
+**The brief** was written for a codebase called "Chowry" with several restaurants. `main` here was
+already one kitchen with Paystack as the only payment method, so the three jobs came out as:
+
+| Job                | What was already true on `main`                                                                  | What this branch adds                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0 — single kitchen | One menu table, no restaurant ids, no "choose a kitchen" step                                    | Kitchen config (`KITCHEN_*`), the admin bot (`/orders`, `/menu`, `/stats`), kitchen alerts                                                                     |
+| 1 — Paystack only  | Signature check, server-side verify, amount/currency match, idempotent webhooks, expiry, refunds | Receipt, fresh link after a decline, admin alerts for every money problem, audit entries, expiry sweep on the non-serverless host                              |
+| 2 — delivery       | Zone fees, `delivery_tasks` table, a `DeliveryProvider` interface with no implementation         | The whole flow behind the interface (quote → pay → READY → book → track → delivered, retries, alerts), an in-memory partner, a Kwik adapter, the webhook route |
+
+**Removed multi-kitchen code:** none — there was none on `main`. (The Python prototype on the
+`ccr-…` branches does have partner restaurants and vendor codes; it was not touched.)
+
+**Delivery partner:** Kwik, GIG and Sendbox cannot do same-day food delivery in Benin City
+(DR-013). The bot therefore keeps running on `manual` dispatch — your own rider, zone fees, the
+admin bot's _Rider has it_ / _Delivered_ buttons. Kwikpik is the partner to approach.
+
+`npm run verify` → **PASS**, 827 tests (was 798).
+
+### What is mocked or not yet real
+
+- Nothing in this branch has talked to the real Telegram, Paystack or Kwik APIs: the build
+  session has no network route to them. Bots are tested against a fake Bot API, payments against
+  the mock gateway, delivery against the in-memory partner.
+- The Kwik adapter follows Kwik's public reference as mirrored by open-source integrations. Its
+  field names are unverified against Kwik's sandbox.
+- Not deployed. Vercel is still running `main`.
+
+### What the owner must do next
+
+1. Review and merge the branch; open `/setup/migrate?key=…` on Vercel (migration 0010).
+2. Set `TELEGRAM_ADMIN_CHAT_IDS` (message the admin bot to get your chat id) and, when you want an
+   API delivery partner, the four `KITCHEN_*` values. Then open `/setup/telegram?key=…`.
+3. Make one Paystack test payment with the success card and one with the declined card
+   (README → "Testing payments with Paystack test keys").
+4. If you want riders booked automatically: open a Kwikpik business account and send its API
+   reference; the adapter is one file.
+
+---
+
 ## Go-live — the bot is running (2026-10-21)
 
 **State:** @LaurencelabBot is live on Vercel against the Supabase project `laurence-lab-prod`

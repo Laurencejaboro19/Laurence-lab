@@ -3,6 +3,30 @@
 All notable changes to this project are recorded here. Each tagged release corresponds to a merged
 branch in the branch plan (see README). Format follows Keep a Changelog; dates are UTC.
 
+## [Unreleased] — branch `feat/single-kitchen-paystack-delivery` (2026-11-23)
+
+### Added
+- Single-kitchen configuration (`src/config/kitchen.ts`: `KITCHEN_ID`, pickup address/phone/pin).
+- Telegram admin bot for the one kitchen (`/orders`, `/menu`, `/stats`) and `AdminNotifier`
+  (new paid order card, payment flags, delivery problems) for `TELEGRAM_ADMIN_CHAT_IDS`.
+- Payments: receipt on payment, fresh Paystack link after a declined card
+  (`OrderService.retryPayment`, order card button, `POST /app/v1/me/orders/:id/pay`), audit log
+  entries for initialise / verified / failed / every flag, `charge.failed` webhooks trigger a verify.
+- Delivery: `DeliveryService`, `DeliveryRepository`, providers `manual` (default), `mock`, `kwik`;
+  `POST /webhooks/delivery/:provider`; partner fee quoted onto the cart before payment; booking
+  after READY with retry and escalation; tracking link and rider details to the customer.
+- `src/jobs/maintenance.ts`: one sweep for both hosts; the long-running process now runs it every
+  minute (previously unpaid orders expired only on the serverless host).
+- Migration 0010 (`delivery_tasks.next_attempt_at`, `escalated_at`; cart delivery quote columns).
+
+### Changed
+- `DeliveryProvider` port: pickup is no longer a per-call argument (it is the kitchen, from
+  configuration); added `quotesLive`, `verifyWebhook`, `parseWebhook`.
+- Env: `KWIK_API_KEY` removed (Kwik signs in with the merchant account: `KWIK_DOMAIN_NAME`,
+  `KWIK_EMAIL`, `KWIK_PASSWORD`); added `KITCHEN_*`, `TELEGRAM_ADMIN_CHAT_IDS`,
+  `DELIVERY_WEBHOOK_SECRET`.
+- The Telegram poller and webhook route accept any update sink, so both bots share them.
+
 ## [0.3.0-live-pilot] — 2026-10-21
 
 First real run: @LaurencelabBot live on Vercel + Supabase (London) with Paystack test mode.

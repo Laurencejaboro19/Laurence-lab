@@ -124,18 +124,127 @@ npm run dev                # terminal B — API on :3000 + the bot polling Teleg
 
 Open your bot's `t.me/...` link, send `/start`, order "2 jollof and 1 chicken", share a location
 (anywhere near UNIBEN, e.g. 6.40, 5.61 — Zone A), tap **Pay**. The mock checkout page opens; tap
-**Pay** there and Telegram receives "Payment received". Kitchen steps can be driven from the API
-(`POST /internal/v1/orders/{id}/transition`) until the admin bot lands in phase 5.
+**Pay** there and Telegram receives the receipt. Kitchen steps are driven from the admin bot
+(see "One kitchen: payments, delivery and the admin bot" below) or the API
+(`POST /internal/v1/orders/{id}/transition`).
 
 **Real Paystack test mode:** set `PAYSTACK_SECRET_KEY=sk_test_…` from your Paystack dashboard and
 `PAYSTACK_BASE_URL=https://api.paystack.co`. Webhooks need a public URL: run a tunnel
 (`cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000`) and set the webhook URL in
 the Paystack dashboard to `https://<tunnel>/webhooks/paystack`. Even without the webhook, the
-reconciliation sweep (phase 7) and the "verify" endpoint settle payments.
+one-minute maintenance sweep and the "verify" endpoint settle payments.
 
 **Webhook mode for Telegram (production):** `TELEGRAM_MODE=webhook`, `PUBLIC_BASE_URL=https://…`,
 `TELEGRAM_WEBHOOK_SECRET=<random>`. The path is derived from the token and never logged. Use a
 separate staging bot pair (two more BotFather bots) for staging.
+
+## One kitchen: payments, delivery and the admin bot
+
+This is a single-kitchen system: one menu table (read by the customer bot, the mobile app and the
+admin bot), one ordering flow, Paystack as the only way to pay, one delivery handler. There is no
+restaurant id anywhere in the schema; `src/config/kitchen.ts` holds the one `KITCHEN_ID` and the
+kitchen's pickup point.
+
+Customer journey: greet → browse the menu → build the cart → delivery address → total (items +
+delivery fee) → pay with Paystack → receipt → tracking.
+
+### Admin bot (one admin role)
+
+1. Create a second bot with @BotFather and set `TELEGRAM_ADMIN_BOT_TOKEN`.
+2. Start the server and send the admin bot any message: it replies with your chat id.
+3. Put that id in `TELEGRAM_ADMIN_CHAT_IDS` (comma-separated for more people) and restart.
+   On Vercel, open `/setup/telegram?key=…` again so the admin bot's webhook is installed.
+
+`/orders` lists open orders (tap one, then Accept → Start preparing → Ready), `/menu` switches
+items on and off, `/stats` shows orders and paid revenue. The same chats receive every new paid
+order and every alert (payment needs attention, delivery problem).
+
+### Testing payments with Paystack test keys
+
+1. Paystack dashboard → switch to **Test Mode** → Settings → API Keys & Webhooks. Copy the test
+   secret key into `.env`: `PAYSTACK_SECRET_KEY=sk_test_…`, `PAYSTACK_PUBLIC_KEY=pk_test_…`,
+   `PAYSTACK_BASE_URL=https://api.paystack.co`. The server refuses to start with a live key
+   outside production.
+2. Expose the webhook (next section) and set the **test** webhook URL in the same dashboard page
+   to `https://<your-tunnel>/webhooks/paystack`. Test and live mode have separate webhook URLs.
+3. Order through the bot and tap **Pay**. On Paystack's checkout page use a test card with any
+   future expiry (from Paystack's "Test payments" page, checked 2026-11-23):
+
+   | Scenario | Card number         | CVV |
+   | -------- | ------------------- | --- |
+   | Success  | 4084 0840 8408 4081 | 408 |
+   | Declined | 4084 0800 0000 5408 | 001 |
+
+4. What you should see:
+   - **Success**: the chat gets the receipt (items, total, Paystack reference, estimate) and the
+     admin bot gets the order card. The order is confirmed only after the server has called
+     Paystack's Verify endpoint and the amount and currency (NGN) match.
+   - **Declined**: the chat says the payment did not go through and offers **New payment link**
+     (same order, new reference). The order stays unpaid.
+   - **Abandoned**: leave the checkout page; after `orders.payment_timeout_minutes` (15 by
+     default, change it in settings) the order expires, stock is released and the chat is told.
+   - **Paid after expiry / wrong amount**: nothing is confirmed; the admin chats get an alert
+     saying what to refund in the Paystack dashboard.
+
+No keys yet? `npm run mock:paystack` with `PAYSTACK_BASE_URL=http://127.0.0.1:4010` gives a fake
+checkout page that posts a correctly signed webhook back. `npm test` covers signature
+verification, duplicate webhooks, amount/currency mismatch and expiry without any network.
+
+### Exposing the webhooks locally (tunnel)
+
+Paystack and a delivery partner must reach your machine; Telegram does not (the bots long-poll
+when `TELEGRAM_MODE=polling`). Any tunnel works — for example Cloudflare's, which needs no account:
+
+```bash
+# Termux:  pkg install cloudflared        Windows:  winget install Cloudflare.cloudflared
+cloudflared tunnel --url http://localhost:3000
+```
+
+It prints a `https://….trycloudflare.com` address. Use it as:
+
+- Paystack test webhook URL: `https://<tunnel>/webhooks/paystack`
+- Delivery partner callback: `https://<tunnel>/webhooks/delivery/<provider>`
+
+The address changes every time the tunnel restarts, so update the Paystack dashboard when it
+does. If a webhook is missed while the tunnel is down, the maintenance sweep (every minute in
+`npm run dev`) verifies pending payments with Paystack directly, so the order is still confirmed.
+
+### Delivery partner
+
+**Chosen today: `DELIVERY_PROVIDER=manual`** — the kitchen's own rider, fees from the delivery-zone
+table, staff press _Rider has it_ / _Delivered_ in the admin bot. The reason is coverage, checked
+on 2026-11-23:
+
+| Provider           | API                                                        | Same-day, on-demand in Benin City?                                 | Verdict                                                      |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| Kwik Delivery      | Public (quote, create, status, cancel); no signed webhooks | **No** — Lagos, Abuja and Ibadan only                              | Adapter written (`kwik`), unusable from a Benin City kitchen |
+| GIG Logistics      | On request (not examined)                                  | Hubs in Benin City, but built for inter-city parcels, not hot food | Not suitable                                                 |
+| Sendbox            | Public aggregator API                                      | Couriers quote 2–3 working days                                    | Not suitable                                                 |
+| Kwikpik (not Kwik) | Public (estimate, create, track, webhooks)                 | Office and riders in Benin City; restaurants are a stated use      | **Best candidate** — adapter not written yet (see below)     |
+
+Everything except the partner's own HTTP calls is already in place and provider-neutral
+(`src/core/ports` → `DeliveryProvider`, `src/core/services/delivery.ts`):
+
+- the fee is quoted from the kitchen (`KITCHEN_ADDRESS`, `KITCHEN_PHONE`, `KITCHEN_LATITUDE`,
+  `KITCHEN_LONGITUDE`) to the customer's address and added to the total **before** the Paystack
+  transaction is initialised; if the partner cannot quote, the zone fee is used;
+- a delivery is created only when the order is paid **and** the kitchen has marked it READY;
+- the partner's delivery id and tracking link are stored on `delivery_tasks` and the link is sent
+  to the customer; status updates arrive at `POST /webhooks/delivery/<provider>` (authenticated)
+  or by polling, and move the order READY → DISPATCHED → DELIVERED with a message at each step;
+- if the booking fails after payment the order stays paid and READY, the booking is retried after
+  1, 2, 5, 10 and then every 15 minutes, the admin chats are alerted at once and asked to arrange
+  a rider by hand after four failures, and the customer is told once about the delay.
+
+To try that whole flow without any account set `DELIVERY_PROVIDER=mock` (plus the four `KITCHEN_*`
+values): an in-memory partner that prices by distance, hands out tracking links and accepts
+`POST /webhooks/delivery/mock` with header `x-mock-delivery-secret: $DELIVERY_WEBHOOK_SECRET` and a
+body like `{"delivery_id":"mock-1","status":"picked_up","rider_name":"Osas"}`.
+
+Switching partner later is one new file in `src/providers/delivery/` implementing
+`DeliveryProvider` and one line in `src/providers/delivery/index.ts`; order logic does not change.
+The `kwik` adapter is written from Kwik's public API reference and has **not** been run against
+Kwik's sandbox — verify its field names with a test account before using it in a city Kwik serves.
 
 ## Hosting the pilot on Vercel
 

@@ -25,7 +25,9 @@ See `.env.example` for the full list with comments. Groups:
   (`DATABASE_URL_TEST`, `DATABASE_URL_TEST_RUNTIME` for tests)
 - Internal API: `INTERNAL_API_SECRET` (32+ random bytes; rotating it invalidates all tokens **and changes the /setup key and Telegram webhook path** — re-run `/setup/telegram` after rotating)
 - Vercel only: `CRON_SECRET` (authorises `/jobs/daily`)
-- Telegram: `TELEGRAM_CUSTOMER_BOT_TOKEN`, `TELEGRAM_ADMIN_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_MODE`
+- Telegram: `TELEGRAM_CUSTOMER_BOT_TOKEN`, `TELEGRAM_ADMIN_BOT_TOKEN`, `TELEGRAM_ADMIN_CHAT_IDS`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_MODE`
+- Kitchen (pickup point): `KITCHEN_ADDRESS`, `KITCHEN_PHONE`, `KITCHEN_LATITUDE`, `KITCHEN_LONGITUDE`
+- Delivery: `DELIVERY_PROVIDER` (`manual` | `mock` | `kwik`), `DELIVERY_WEBHOOK_SECRET`, `KWIK_BASE_URL`, `KWIK_DOMAIN_NAME`, `KWIK_EMAIL`, `KWIK_PASSWORD`
 - Paystack: `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_BASE_URL`
 - Delivery / maps / AI / WhatsApp / Sentry: as listed in `.env.example`
 
