@@ -430,6 +430,33 @@ export function registerAppV1(app: FastifyInstance, opts: AppV1Options): void {
   );
 
   r.post(
+    '/me/orders/:id/pay',
+    {
+      preHandler: requireApp,
+      schema: {
+        tags: ['app'],
+        summary:
+          'Fresh Paystack link for an order still awaiting payment (declined card, lost link)',
+        params: S.IdParam,
+        response: {
+          201: z.object({
+            order: S.Order,
+            paymentUrl: z.string(),
+            paymentReference: z.string(),
+            expiresAt: z.coerce.date(),
+          }),
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await core.orders.retryPayment(req.actor, req.params.id, {
+        callbackUrl: `${opts.publicBaseUrl}/app/pay/return`,
+      });
+      return reply.status(201).send(result);
+    },
+  );
+
+  r.post(
     '/me/orders/:id/cancel',
     {
       preHandler: requireApp,

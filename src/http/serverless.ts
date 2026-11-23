@@ -27,6 +27,7 @@ import { TelegramAdapter } from '../channels/telegram/adapter.js';
 import { ADMIN_COMMANDS, createAdminBot } from '../channels/telegram/admin-bot.js';
 import { TelegramClient } from '../channels/telegram/client.js';
 import { installWebhook, registerTelegramWebhook } from '../channels/telegram/runner.js';
+import { AdminNotifier } from '../channels/admin-notifier.js';
 import { ChannelDispatcher } from '../channels/dispatcher.js';
 import { CustomerNotifier } from '../channels/notifications.js';
 import { loadEnv, type Env } from '../config/env.js';
@@ -151,6 +152,10 @@ async function build(env: Env): Promise<FastifyInstance> {
     app.log,
     (token, baseUrl) => new TelegramClient({ token, baseUrl }),
   );
+  if (admin) {
+    const adminNotifier = new AdminNotifier(core, admin.client, admin.bot, app.log);
+    events.subscribe((event) => adminNotifier.onEvent(event));
+  }
   const adminPath = admin
     ? registerTelegramWebhook(app, {
         label: 'admin',

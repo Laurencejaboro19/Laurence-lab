@@ -8,7 +8,7 @@ import type { OutboundMessage } from '../core/channel/types.js';
 import { t, type CopyKey } from '../core/conversation/copy.js';
 import { formatNaira } from '../core/domain/money.js';
 import type { Core } from '../core/index.js';
-import type { DomainEvent, Order } from '../core/ports/index.js';
+import type { ChannelIdentity as StoredIdentity, DomainEvent, Order } from '../core/ports/index.js';
 import type { Logger } from '../jobs/background.js';
 
 import type { ChannelDispatcher } from './dispatcher.js';
@@ -25,6 +25,7 @@ export class CustomerNotifier {
     try {
       if (event.type === 'order.transitioned')
         await this.onTransition(event.orderId, event.to, event.reason);
+      else if (event.type === 'payment.failed') await this.onPaymentFailed(event.orderId);
     } catch (err) {
       this.log.error({ err, event }, 'notification failed');
     }
@@ -39,7 +40,10 @@ export class CustomerNotifier {
       const refunded = ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(to)
         ? await this.core.repos.payments.sumRefundedKobo(tx, orderId)
         : null;
+      const payment =
+        to === 'PAID' ? await this.core.repos.payments.findSuccessfulForOrder(tx, orderId) : null;
       return {
+        payment,
         order,
         lang: customer?.language ?? ('en' as const),
         identities: identities.filter((i) => !i.unreachableAt),
@@ -48,12 +52,36 @@ export class CustomerNotifier {
     });
     if (!data) return;
     const { order, lang } = data;
+    const etaMinutes = order.etaMinutes ?? 30;
     const vars = {
       ref: order.publicRef,
-      eta: order.etaMinutes ?? 30,
+      eta: etaMinutes,
       reason: reason ?? '',
       amount: data.refunded !== null ? formatNaira(data.refunded) : '',
     };
+    // The PAID message doubles as the receipt: items, total, payment reference, estimate.
+    const receipt =
+      to === 'PAID'
+        ? {
+            lines: order.items
+              .map(
+                (i) =>
+                  `• ${String(i.quantity)} × ${i.nameSnapshot} — ${formatNaira(i.lineTotalKobo)}`,
+              )
+              .join('\n'),
+            delivery:
+              order.fulfilment === 'delivery'
+                ? t(lang, 'receipt_delivery', { fee: formatNaira(order.deliveryFeeKobo) })
+                : '',
+            total: formatNaira(data.payment?.paidAmountKobo ?? order.totalKobo),
+            reference: data.payment?.reference ?? '',
+            eta: t(
+              lang,
+              order.fulfilment === 'delivery' ? 'receipt_eta_delivery' : 'receipt_eta_pickup',
+              { eta: etaMinutes },
+            ),
+          }
+        : {};
     let key: CopyKey | null = null;
     switch (to) {
       case 'PAID':
@@ -97,6 +125,7 @@ export class CustomerNotifier {
     }
     const body = t(lang, key, {
       ...vars,
+      ...receipt,
       refund: order.paidAt
         ? t(lang, 'refunded', { amount: formatNaira(order.totalKobo), ref: order.publicRef })
         : '',
@@ -105,7 +134,35 @@ export class CustomerNotifier {
       kind: 'text',
       body: { text: body, bold: [order.publicRef] },
     };
-    for (const identity of data.identities) {
+    await this.send(data.identities, message);
+  }
+
+  /** A declined payment: say so once and offer a fresh link while the order is still open. */
+  private async onPaymentFailed(orderId: string): Promise<void> {
+    const data = await this.core.uow.transaction(async (tx) => {
+      const order = await this.core.repos.orders.findById(tx, orderId);
+      if (order?.status !== 'AWAITING_PAYMENT') return null;
+      const customer = await this.core.repos.customers.findById(tx, order.customerId);
+      const identities = await this.core.repos.customers.identitiesOf(tx, order.customerId);
+      return {
+        order,
+        lang: customer?.language ?? ('en' as const),
+        identities: identities.filter((i) => !i.unreachableAt),
+      };
+    });
+    if (!data) return;
+    await this.send(data.identities, {
+      kind: 'buttons',
+      body: {
+        text: t(data.lang, 'payment_failed', { ref: data.order.publicRef }),
+        bold: [data.order.publicRef],
+      },
+      choices: [{ label: t(data.lang, 'pay_again'), actionId: `order:pay:${data.order.id}` }],
+    });
+  }
+
+  private async send(identities: StoredIdentity[], message: OutboundMessage): Promise<void> {
+    for (const identity of identities) {
       const adapter = this.dispatcher.adapterFor(identity.channel);
       if (!adapter) continue;
       await this.dispatcher.deliver(

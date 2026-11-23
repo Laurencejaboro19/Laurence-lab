@@ -178,10 +178,20 @@ export class PaymentService {
 
       if (v.status !== 'success') {
         if (v.status === 'failed' || v.status === 'abandoned') {
+          const firstTime = payment.status === 'initialised';
           await this.payments.update(tx, payment.id, {
             status: v.status,
             providerStatus: v.status,
           });
+          // A decline is worth telling the customer about (once); an abandoned checkout is not.
+          if (v.status === 'failed' && firstTime) {
+            await this.auditPayment(tx, actor, 'payment.failed', payment, { status: v.status });
+            await this.events.publish(tx, {
+              type: 'payment.failed',
+              orderId: payment.orderId,
+              reference: payment.reference,
+            });
+          }
         }
         return 'not_successful';
       }
@@ -272,6 +282,11 @@ export class PaymentService {
         verifiedAt: this.clock.now(),
         providerStatus: v.status,
         ...(v.channel ? { providerChannel: v.channel } : {}),
+      });
+      await this.auditPayment(tx, actor, 'payment.verified', payment, {
+        paidKobo: v.amountKobo,
+        currency: v.currency,
+        channel: v.channel,
       });
       await this.orderService.transition(
         tx,
@@ -392,7 +407,30 @@ export class PaymentService {
     details: Record<string, unknown>,
   ): Promise<void> {
     await this.payments.flag(tx, { orderId, paymentId, kind, details });
+    await this.audit.append(tx, {
+      actor: { type: 'system', id: 'payments' },
+      action: `payment.flag.${kind}`,
+      entityType: 'order',
+      entityId: orderId,
+      after: { paymentId, ...details },
+    });
     await this.events.publish(tx, { type: 'payment.flagged', orderId, kind, details });
+  }
+
+  private async auditPayment(
+    tx: Tx,
+    actor: Actor,
+    action: string,
+    payment: Payment,
+    after: Record<string, unknown>,
+  ): Promise<void> {
+    await this.audit.append(tx, {
+      actor,
+      action,
+      entityType: 'order',
+      entityId: payment.orderId,
+      after: { reference: payment.reference, expectedKobo: payment.amountKobo, ...after },
+    });
   }
 }
 

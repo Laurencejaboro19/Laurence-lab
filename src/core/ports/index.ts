@@ -649,6 +649,8 @@ export type DomainEvent =
     }
   | { type: 'refund.requested'; refundId: string; orderId: string; amountKobo: Kobo }
   | { type: 'payment.flagged'; orderId?: string; kind: string; details: Record<string, unknown> }
+  /** The bank/card declined; the order is still open, so the customer can be offered a fresh link. */
+  | { type: 'payment.failed'; orderId: string; reference: string }
   | { type: 'inventory.low_stock'; itemId: string; name: string; available: number }
   | { type: 'delivery.requested'; orderId: string };
 

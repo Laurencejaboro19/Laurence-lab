@@ -194,6 +194,17 @@ run('mobile app API v1', () => {
     res = await app.inject({ method: 'GET', url: '/app/v1/me/orders', headers: h });
     expect(res.json<{ items: { id: string }[] }>().items[0]!.id).toBe(placed.order.id);
 
+    // A fresh payment link for the same order: new reference, same order.
+    res = await app.inject({
+      method: 'POST',
+      url: `/app/v1/me/orders/${placed.order.id}/pay`,
+      headers: { ...h, 'idempotency-key': `pay-${Date.now()}` },
+    });
+    expect(res.statusCode).toBe(201);
+    const again = res.json<{ order: { id: string }; paymentUrl: string }>();
+    expect(again.order.id).toBe(placed.order.id);
+    expect(again.paymentUrl).not.toBe(placed.paymentUrl);
+
     res = await app.inject({
       method: 'GET',
       url: `/app/v1/me/orders/${placed.order.id}`,

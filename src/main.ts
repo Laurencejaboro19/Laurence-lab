@@ -17,6 +17,7 @@ import {
   registerTelegramWebhook,
   TelegramPoller,
 } from './channels/telegram/runner.js';
+import { AdminNotifier } from './channels/admin-notifier.js';
 import { ChannelDispatcher } from './channels/dispatcher.js';
 import { CustomerNotifier } from './channels/notifications.js';
 import { loadEnv } from './config/env.js';
@@ -118,6 +119,8 @@ async function main(): Promise<void> {
     (token, baseUrl) => new TelegramClient({ token, baseUrl }),
   );
   if (admin) {
+    const adminNotifier = new AdminNotifier(core, admin.client, admin.bot, app.log);
+    events.subscribe((event) => adminNotifier.onEvent(event));
     if (env.TELEGRAM_MODE === 'webhook') {
       const path = registerTelegramWebhook(app, {
         label: 'admin',

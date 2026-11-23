@@ -92,7 +92,7 @@ export class OrderService {
     actor: Actor,
     customerId: string,
     channel: Channel,
-    opts: { callbackUrl?: string } = {},
+    opts: { callbackUrl?: string; chatId?: string } = {},
   ): Promise<CheckoutResult> {
     if (actor.type === 'customer' && actor.id !== customerId) throw forbidden('not your cart');
 
@@ -225,6 +225,7 @@ export class OrderService {
           order_id: placed.order.id,
           order_ref: placed.order.publicRef,
           customer_id: customerId,
+          ...(opts.chatId ? { chat_id: opts.chatId } : {}),
         },
         ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
       });
@@ -264,6 +265,7 @@ export class OrderService {
         mode: this.gateway.mode,
         expiresAt: placed.expiresAt,
       });
+      await this.auditPaymentInitialised(tx, locked, payment.reference, 1);
       await this.applyTransition(
         tx,
         locked,
@@ -293,6 +295,108 @@ export class OrderService {
       paymentReference: init.reference,
       expiresAt: placed.expiresAt,
     };
+  }
+
+  /**
+   * A fresh Paystack link for an order that is still waiting for payment — after a
+   * declined card, or when the customer lost the first link. Same amount, a new
+   * reference (attempt n+1); the order keeps its original expiry, so retrying never
+   * extends a stock reservation. If both links end up paid, settlement flags the
+   * second one `duplicate` and queues its refund.
+   */
+  async retryPayment(
+    actor: Actor,
+    orderId: string,
+    opts: { callbackUrl?: string; chatId?: string } = {},
+  ): Promise<CheckoutResult> {
+    const prep = await this.uow.transaction(async (tx) => {
+      const order = await this.get(tx, actor, orderId);
+      const now = this.clock.now();
+      if (order.status !== 'AWAITING_PAYMENT') {
+        throw new DomainError('CONFLICT', 'this order is not waiting for payment');
+      }
+      if (!order.paymentExpiresAt || order.paymentExpiresAt <= now) {
+        throw new DomainError('CONFLICT', 'the payment window for this order has closed');
+      }
+      const latest = await this.payments.findLatestForOrder(tx, order.id);
+      const attempt = attemptOf(latest?.reference) + 1;
+      const maxAttempts = await this.settings.get(tx, 'fraud.max_failed_payments_per_day');
+      if (attempt > maxAttempts) {
+        throw new DomainError('RATE_LIMITED', 'too many payment attempts for this order');
+      }
+      const customer = await this.customers.findById(tx, order.customerId);
+      const emailDomain = await this.settings.get(tx, 'payments.customer_email_domain');
+      return {
+        order,
+        attempt,
+        expiresAt: order.paymentExpiresAt,
+        email: customerEmail(order.customerId, customer?.phoneE164 ?? null, emailDomain),
+      };
+    });
+
+    const reference = newPaymentReference(prep.order.publicRef, prep.attempt);
+    let init: Awaited<ReturnType<PaymentGateway['initialise']>>;
+    try {
+      init = await this.gateway.initialise({
+        reference,
+        amountKobo: prep.order.totalKobo,
+        email: prep.email,
+        metadata: {
+          order_id: prep.order.id,
+          order_ref: prep.order.publicRef,
+          customer_id: prep.order.customerId,
+          attempt: prep.attempt,
+          ...(opts.chatId ? { chat_id: opts.chatId } : {}),
+        },
+        ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
+      });
+    } catch (err) {
+      throw new DomainError(
+        'PROVIDER_UNAVAILABLE',
+        'payments are unavailable right now, please try again shortly',
+        { cause: err instanceof Error ? err.message : String(err) },
+      );
+    }
+
+    const order = await this.uow.transaction(async (tx) => {
+      const locked = await this.orders.lockForUpdate(tx, prep.order.id);
+      if (locked?.status !== 'AWAITING_PAYMENT') {
+        throw new DomainError('CONFLICT', 'this order is no longer waiting for payment');
+      }
+      await this.payments.create(tx, {
+        orderId: locked.id,
+        reference: init.reference,
+        amountKobo: locked.totalKobo,
+        currency: 'NGN',
+        authorizationUrl: init.authorizationUrl,
+        accessCode: init.accessCode,
+        mode: this.gateway.mode,
+        expiresAt: prep.expiresAt,
+      });
+      await this.auditPaymentInitialised(tx, locked, init.reference, prep.attempt);
+      return locked;
+    });
+    return {
+      order,
+      paymentUrl: init.authorizationUrl,
+      paymentReference: init.reference,
+      expiresAt: prep.expiresAt,
+    };
+  }
+
+  private async auditPaymentInitialised(
+    tx: Tx,
+    order: Order,
+    reference: string,
+    attempt: number,
+  ): Promise<void> {
+    await this.audit.append(tx, {
+      actor: { type: 'system', id: 'checkout' },
+      action: 'payment.initialise',
+      entityType: 'order',
+      entityId: order.id,
+      after: { reference, amountKobo: order.totalKobo, attempt, mode: this.gateway.mode },
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -598,6 +702,12 @@ export class OrderService {
 export function customerEmail(customerId: string, phone: string | null, domain: string): string {
   const local = (phone ?? customerId).replace(/[^A-Za-z0-9._-]/g, '');
   return `${local}@${domain}`;
+}
+
+/** Attempt number inside one of our references ("LL-ABCDE-2-XXXXXX" → 2); 0 when there is none. */
+export function attemptOf(reference: string | undefined): number {
+  const match = /-(\d+)-[^-]+$/.exec(reference ?? '');
+  return match?.[1] ? Number(match[1]) : 0;
 }
 
 /** Midnight in Africa/Lagos (UTC+1, no DST) expressed as a UTC instant. */
