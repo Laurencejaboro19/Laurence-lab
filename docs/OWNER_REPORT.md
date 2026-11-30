@@ -35,7 +35,8 @@ admin bot's _Rider has it_ / _Delivered_ buttons. Kwikpik is the partner to appr
 
 ### What the owner must do next
 
-1. Review and merge the branch; open `/setup/migrate?key=…` on Vercel (migration 0010).
+1. Merge the branch. The production build applies pending migrations itself (0009, 0010) before
+   the new code goes live; `/setup/migrate` is now only a way to check.
 2. Set `TELEGRAM_ADMIN_CHAT_IDS` (message the admin bot to get your chat id) and, when you want an
    API delivery partner, the four `KITCHEN_*` values. Then open `/setup/telegram?key=…`.
 3. Make one Paystack test payment with the success card and one with the declined card

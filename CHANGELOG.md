@@ -17,6 +17,8 @@ branch in the branch plan (see README). Format follows Keep a Changelog; dates a
   after READY with retry and escalation; tracking link and rider details to the customer.
 - `src/jobs/maintenance.ts`: one sweep for both hosts; the long-running process now runs it every
   minute (previously unpaid orders expired only on the serverless host).
+- `scripts/migrate-on-deploy.mjs`: production builds on Vercel apply pending migrations before the
+  new code goes live; a failed migration fails the build and the previous deployment keeps serving.
 - Migration 0010 (`delivery_tasks.next_attempt_at`, `escalated_at`; cart delivery quote columns).
 
 ### Changed
