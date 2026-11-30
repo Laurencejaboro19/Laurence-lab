@@ -209,6 +209,30 @@ processing a problem, or when the admin bot's real-time features (phase 5) need 
 request-driven work. Fly.io per DR-004 remains the recommended destination; the change is one
 environment variable (`TELEGRAM_MODE=polling`) and `npm start`.
 
+## DR-013 — Delivery: one partner behind a port; manual dispatch until a partner covers Benin City
+
+**Context (2026-11-23):** the brief was to integrate one Nigerian logistics API for same-day,
+on-demand food delivery, starting with Kwik Delivery and falling back to GIG Logistics or Sendbox.
+The kitchen is in Benin City.
+
+**Findings:** Kwik has a public API (login, price estimate, create task, task status, cancel) but
+operates in Lagos, Abuja and Ibadan only; its Dutch holding company was declared bankrupt in May
+2025 while Nigerian operations continued. GIG Logistics reaches Benin City but is an inter-city
+parcel network. Sendbox is an aggregator whose couriers quote 2–3 working days. None of the three
+can deliver a hot meal across Benin City within the hour. Kwikpik (a different company) has riders
+and an office in Benin City and a public API with estimates, tracking and webhooks; its reference
+could not be read from the build session, so no adapter was written from guesswork.
+
+**Decision:** keep `manual` dispatch as the running provider; build everything provider-neutral
+(`DeliveryProvider` port, `DeliveryService`, webhook route, retry/escalation, notifications) and
+prove it against an in-memory partner; ship a Kwik adapter for the day the kitchen (or a second
+site) is in a Kwik city, clearly marked as unverified against Kwik's sandbox.
+
+**Consequences:** switching to Kwikpik (or anyone else) is one adapter file plus one factory line.
+With an API partner the delivery fee comes from the partner's quote, so a partner that charges
+more at booking than it quoted costs the kitchen the difference — `delivery_tasks.quote_kobo` and
+`charged_kobo` record both.
+
 ## Open items to verify later (tracked, not forgotten)
 
 | Item                                     | Verify in | Why it is not decided now                              |

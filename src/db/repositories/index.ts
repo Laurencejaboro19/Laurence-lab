@@ -1,6 +1,7 @@
 import { PgCartRepository } from './carts.js';
 import { PgConversationRepository } from './conversations.js';
 import { PgCustomerRepository } from './customers.js';
+import { PgDeliveryRepository } from './deliveries.js';
 import { PgInventoryRepository } from './inventory.js';
 import { PgMenuRepository, PgZoneRepository } from './menu.js';
 import {
@@ -27,6 +28,7 @@ export function createRepositories(): Repositories {
     audit: new PgAuditRepository(),
     idempotency: new PgIdempotencyRepository(),
     conversations: new PgConversationRepository(),
+    deliveries: new PgDeliveryRepository(),
   };
 }
 
@@ -43,4 +45,5 @@ export interface Repositories {
   audit: PgAuditRepository;
   idempotency: PgIdempotencyRepository;
   conversations: PgConversationRepository;
+  deliveries: PgDeliveryRepository;
 }

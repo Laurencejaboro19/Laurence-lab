@@ -6,6 +6,7 @@ import type {
   Address,
   Cart,
   CartRepository,
+  Clock,
   CustomerRepository,
   DeliveryZone,
   MenuItem,
@@ -16,6 +17,9 @@ import type {
   ZoneRepository,
 } from '../ports/index.js';
 
+import { systemClock } from '../ports/index.js';
+
+import { quoteIsFresh } from './delivery.js';
 import type { SettingsService } from './settings.js';
 
 export interface CartQuote {
@@ -68,6 +72,7 @@ export class CartService {
     private readonly zones: ZoneRepository,
     private readonly promos: PromoRepository,
     private readonly settings: SettingsService,
+    private readonly clock: Clock = systemClock,
   ) {}
 
   async getOrCreate(tx: Tx, actor: Actor, customerId: string): Promise<Cart> {
@@ -162,6 +167,8 @@ export class CartService {
         throw new DomainError('OUTSIDE_DELIVERY_AREA', 'that address has no delivery zone');
       addressId = address.id;
     }
+    // A partner quote belongs to one address; any change here makes it void.
+    if (cart.deliveryQuoteKobo !== null) await this.carts.setDeliveryQuote(tx, cart.id, null);
     return this.carts.update(tx, cart.id, {
       fulfilment: input.fulfilment,
       addressId,
@@ -216,8 +223,14 @@ export class CartService {
     if (cart.fulfilment === 'delivery' && cart.addressId) {
       address = await this.customers.findAddress(tx, customerId, cart.addressId);
       zone = address?.zoneId ? await this.zones.findById(tx, address.zoneId) : null;
-      if (zone) fee = zone.feeKobo;
-      else problems.push('delivery address is outside our zones');
+      // The zone decides where we deliver and the minimum order; the fee is the delivery
+      // partner's quote when the cart holds a fresh one, otherwise the zone's flat fee.
+      if (zone) {
+        fee =
+          cart.deliveryQuoteKobo !== null && quoteIsFresh(cart.deliveryQuotedAt, this.clock.now())
+            ? cart.deliveryQuoteKobo
+            : zone.feeKobo;
+      } else problems.push('delivery address is outside our zones');
     }
     let promo: PromoRecord | null = null;
     let promoForPricing: Promo | undefined;

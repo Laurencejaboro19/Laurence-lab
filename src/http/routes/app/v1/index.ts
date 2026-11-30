@@ -334,11 +334,14 @@ export function registerAppV1(app: FastifyInstance, opts: AppV1Options): void {
         response: { 200: S.CartQuote },
       },
     },
-    async (req) =>
-      core.uow.transaction(async (tx) => {
-        await core.cart.setFulfilment(tx, req.actor, customerId(req), S.compact(req.body));
-        return core.cart.quote(tx, req.actor, customerId(req));
-      }),
+    async (req) => {
+      await core.uow.transaction((tx) =>
+        core.cart.setFulfilment(tx, req.actor, customerId(req), S.compact(req.body)),
+      );
+      // The delivery partner's fee for this address (network; outside any transaction).
+      await core.delivery.refreshCartQuote(customerId(req));
+      return core.uow.transaction((tx) => core.cart.quote(tx, req.actor, customerId(req)));
+    },
   );
 
   r.put(
@@ -427,6 +430,33 @@ export function registerAppV1(app: FastifyInstance, opts: AppV1Options): void {
         const payment = await core.payments.getPaymentForOrder(tx, order.id);
         return { ...order, payment };
       }),
+  );
+
+  r.post(
+    '/me/orders/:id/pay',
+    {
+      preHandler: requireApp,
+      schema: {
+        tags: ['app'],
+        summary:
+          'Fresh Paystack link for an order still awaiting payment (declined card, lost link)',
+        params: S.IdParam,
+        response: {
+          201: z.object({
+            order: S.Order,
+            paymentUrl: z.string(),
+            paymentReference: z.string(),
+            expiresAt: z.coerce.date(),
+          }),
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await core.orders.retryPayment(req.actor, req.params.id, {
+        callbackUrl: `${opts.publicBaseUrl}/app/pay/return`,
+      });
+      return reply.status(201).send(result);
+    },
   );
 
   r.post(

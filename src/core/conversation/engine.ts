@@ -718,7 +718,23 @@ export class ConversationEngine {
     const cart = await this.core.cart.getOrCreate(s.tx, s.actor, s.customer.id);
     const saved = text(t(s.lang, 'address_saved', { label: address.label, zone: zoneName }));
     if (cart.lines.length === 0) return { messages: [saved, ...this.mainMenu(s)] };
-    return { messages: [saved, ...(await this.summary(s)).messages] };
+    if (!this.core.delivery.provider.quotesLive)
+      return { messages: [saved, ...(await this.summary(s)).messages] };
+    // The delivery partner prices this address over the network, so the summary is built
+    // after this transaction has committed: quote first, then a fresh one for the totals.
+    const core = this.core;
+    return {
+      messages: [saved],
+      after: async () => {
+        await core.delivery.refreshCartQuote(s.customer.id);
+        return core.uow.transaction(async (tx) => {
+          const conv = await core.repos.conversations.lock(tx, s.identity.id);
+          const outcome = await this.summary({ ...s, tx, conv });
+          await core.repos.conversations.save(tx, conv);
+          return outcome.messages;
+        });
+      },
+    };
   }
 
   private async summary(s: Session): Promise<Outcome> {
@@ -778,7 +794,9 @@ export class ConversationEngine {
     return {
       messages: [],
       after: async () => {
-        const result = await core.orders.checkout(actor, customer.id, identity.channel);
+        const result = await core.orders.checkout(actor, customer.id, identity.channel, {
+          chatId: identity.externalChatId,
+        });
         const minutes = Math.max(1, Math.round((result.expiresAt.getTime() - Date.now()) / 60_000));
         return [
           {
@@ -850,12 +868,53 @@ export class ConversationEngine {
         },
       };
     }
+    if (first === 'pay' && second) return this.payAgain(s, second);
     const order = await this.core.repos.orders.findById(s.tx, first ?? '');
     if (order?.customerId !== s.customer.id)
       return {
         messages: [text(t(s.lang, 'stale_button')), ...(await this.showOrders(s)).messages],
       };
     return { messages: [this.orderCard(s, order)] };
+  }
+
+  /** Fresh Paystack link for an order still awaiting payment (declined card, lost link). */
+  private async payAgain(s: Session, orderId: string): Promise<Outcome> {
+    const { lang, actor, identity } = s;
+    const core = this.core;
+    const order = await core.repos.orders.findById(s.tx, orderId);
+    if (order?.customerId !== s.customer.id) return { messages: [text(t(lang, 'stale_button'))] };
+    if (order.status !== 'AWAITING_PAYMENT')
+      return { messages: [text(t(lang, 'not_awaiting_payment', { ref: order.publicRef }))] };
+    return {
+      messages: [],
+      after: async () => {
+        try {
+          const result = await core.orders.retryPayment(actor, orderId, {
+            chatId: identity.externalChatId,
+          });
+          const minutes = Math.max(
+            1,
+            Math.round((result.expiresAt.getTime() - core.clock.now().getTime()) / 60_000),
+          );
+          const total = formatNaira(result.order.totalKobo);
+          return [
+            {
+              kind: 'url_button',
+              body: rich(
+                t(lang, 'payment_link_again', { ref: result.order.publicRef, total, minutes }),
+                [result.order.publicRef],
+              ),
+              label: t(lang, 'pay_now', { total }).slice(0, 20),
+              url: result.paymentUrl,
+            },
+          ];
+        } catch (err) {
+          if (err instanceof DomainError && err.code === 'CONFLICT')
+            return [text(t(lang, 'not_awaiting_payment', { ref: order.publicRef }))];
+          throw err;
+        }
+      },
+    };
   }
 
   private orderCard(s: Session, order: Order): OutboundMessage {
@@ -871,9 +930,13 @@ export class ConversationEngine {
       }),
     });
     const choices: Choice[] = [{ label: t(s.lang, 'reorder'), actionId: `reorder:${order.id}` }];
+    if (order.status === 'AWAITING_PAYMENT')
+      choices.push({ label: t(s.lang, 'pay_again'), actionId: `order:pay:${order.id}` });
     if (['PLACED', 'AWAITING_PAYMENT', 'PAID'].includes(order.status))
       choices.push({ label: t(s.lang, 'cancel_order'), actionId: `order:cancel:${order.id}` });
-    return this.buttons(body, choices as [Choice] | [Choice, Choice], [order.publicRef]);
+    return this.buttons(body, choices as [Choice] | [Choice, Choice] | [Choice, Choice, Choice], [
+      order.publicRef,
+    ]);
   }
 
   private async reorder(s: Session, orderId: string): Promise<Outcome> {

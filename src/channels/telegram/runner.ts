@@ -16,8 +16,6 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 
 import type { Logger } from '../../jobs/background.js';
-import type { ChannelDispatcher } from '../dispatcher.js';
-
 import { TELEGRAM_ALLOWED_UPDATES } from './adapter.js';
 import type { TelegramClient, TgUpdate } from './client.js';
 
@@ -33,6 +31,16 @@ export const CUSTOMER_COMMANDS = [
   { command: 'delete_my_data', description: 'Delete your personal data' },
 ];
 
+/** Anything that can take a raw Telegram Update: the customer dispatcher or the admin bot. */
+export interface UpdateSink {
+  processInbound(channel: 'telegram' | 'whatsapp', rawPayload: unknown): Promise<void>;
+}
+
+export interface BotCommand {
+  command: string;
+  description: string;
+}
+
 export class TelegramPoller {
   private running = false;
   private offset = 0;
@@ -40,15 +48,16 @@ export class TelegramPoller {
 
   constructor(
     private readonly client: TelegramClient,
-    private readonly dispatcher: ChannelDispatcher,
+    private readonly dispatcher: UpdateSink,
     private readonly log: Logger,
     private readonly pollTimeoutSeconds = 25,
+    private readonly commands: BotCommand[] = CUSTOMER_COMMANDS,
   ) {}
 
   async start(): Promise<void> {
     // A bot cannot poll while a webhook is set.
     await this.client.deleteWebhook();
-    await this.client.setMyCommands(CUSTOMER_COMMANDS).catch(() => undefined);
+    await this.client.setMyCommands(this.commands).catch(() => undefined);
     this.running = true;
     this.loop = this.run();
   }
@@ -100,7 +109,7 @@ export interface TelegramWebhookOptions {
   botToken: string;
   secret: string; // INTERNAL_API_SECRET; path and secret_token derive from it
   webhookSecretToken: string;
-  dispatcher: ChannelDispatcher;
+  dispatcher: UpdateSink;
 }
 
 export function registerTelegramWebhook(
@@ -137,11 +146,12 @@ export async function installWebhook(
   publicBaseUrl: string,
   path: string,
   secretToken: string,
+  commands: BotCommand[] = CUSTOMER_COMMANDS,
 ): Promise<void> {
   await client.setWebhook(
     `${publicBaseUrl.replace(/\/$/, '')}${path}`,
     secretToken,
     TELEGRAM_ALLOWED_UPDATES,
   );
-  await client.setMyCommands(CUSTOMER_COMMANDS).catch(() => undefined);
+  await client.setMyCommands(commands).catch(() => undefined);
 }

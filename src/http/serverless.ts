@@ -24,20 +24,27 @@ import { Client } from 'pg';
 import { z } from 'zod';
 
 import { TelegramAdapter } from '../channels/telegram/adapter.js';
+import { ADMIN_COMMANDS, createAdminBot } from '../channels/telegram/admin-bot.js';
 import { TelegramClient } from '../channels/telegram/client.js';
 import { installWebhook, registerTelegramWebhook } from '../channels/telegram/runner.js';
+import { AdminNotifier } from '../channels/admin-notifier.js';
 import { ChannelDispatcher } from '../channels/dispatcher.js';
 import { CustomerNotifier } from '../channels/notifications.js';
 import { loadEnv, type Env } from '../config/env.js';
+import { kitchenFromEnv } from '../config/kitchen.js';
 import { ConversationEngine } from '../core/conversation/engine.js';
 import { kobo } from '../core/domain/money.js';
 import { customerEmail } from '../core/services/orders.js';
 import { createCore, type Core } from '../core/index.js';
+import { SETTING_DEFAULTS } from '../core/services/settings.js';
 import { InMemoryEventBus } from '../core/events/in-memory.js';
 import { createPool, PgUnitOfWork, sslFor } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
 import { createRepositories } from '../db/repositories/index.js';
 import { seed } from '../db/seed.js';
+import type { Logger } from '../jobs/background.js';
+import { maintenance } from '../jobs/maintenance.js';
+import { createDeliveryProvider } from '../providers/delivery/index.js';
 import { MockPaymentGateway } from '../providers/payments/mock-gateway.js';
 import { PaystackGateway } from '../providers/payments/paystack.js';
 
@@ -50,31 +57,8 @@ export function setupKey(internalApiSecret: string): string {
 
 const MAINTENANCE_KEY = 'ops.last_maintenance_at';
 
-async function maintenance(
-  core: Core,
-  log: { info: (o: object, m: string) => void },
-): Promise<Record<string, unknown>> {
-  const expired = await core.uow.transaction((tx) => core.orders.expireOverdue(tx, 50));
-  const reconciled = await core.payments.reconcilePending(2, 25);
-  const replayed = await core.payments.replayUnprocessedEvents(30, 25);
-  const refunds = await core.uow.transaction((tx) =>
-    core.repos.payments.listRefunds(tx, { status: ['pending'], limit: 10 }),
-  );
-  let refundsSent = 0;
-  for (const r of refunds) {
-    await core.payments.executeRefund(r.id, { type: 'system', id: 'maintenance' });
-    refundsSent++;
-  }
-  const result = { expired, reconciled, replayed, refundsSent };
-  log.info(result, 'maintenance sweep');
-  return result;
-}
-
 /** Run the sweep at most once a minute, triggered by whatever request arrives. */
-async function maybeMaintenance(
-  core: Core,
-  log: { info: (o: object, m: string) => void },
-): Promise<void> {
+async function maybeMaintenance(core: Core, log: Logger): Promise<void> {
   const due = await core.uow.transaction(async (tx) => {
     const last = await core.repos.settings.get(tx, MAINTENANCE_KEY);
     const lastMs = typeof last === 'number' ? last : 0;
@@ -97,7 +81,12 @@ async function build(env: Env): Promise<FastifyInstance> {
   const gateway = env.PAYSTACK_SECRET_KEY.startsWith('sk_')
     ? new PaystackGateway({ secretKey: env.PAYSTACK_SECRET_KEY, baseUrl: env.PAYSTACK_BASE_URL })
     : new MockPaymentGateway();
-  const core = createCore({ uow, repos: createRepositories(), gateway, events });
+  const deliveryProvider = createDeliveryProvider(
+    env,
+    kitchenFromEnv(env),
+    SETTING_DEFAULTS['brand.name'],
+  );
+  const core = createCore({ uow, repos: createRepositories(), gateway, events, deliveryProvider });
 
   const app = await buildServer({
     core,
@@ -121,6 +110,11 @@ async function build(env: Env): Promise<FastifyInstance> {
   const dispatcher = new ChannelDispatcher(core, engine, app.log);
   const notifier = new CustomerNotifier(core, dispatcher, app.log);
   events.subscribe((event) => notifier.onEvent(event));
+  events.subscribe((event) =>
+    core.delivery.onEvent(event).catch((err: unknown) => {
+      app.log.error({ err, type: event.type }, 'delivery handler failed; the sweep will retry');
+    }),
+  );
 
   let telegram: TelegramClient | null = null;
   let telegramPath: string | null = null;
@@ -138,6 +132,31 @@ async function build(env: Env): Promise<FastifyInstance> {
       dispatcher,
     });
   }
+
+  const admin = createAdminBot(
+    core,
+    {
+      token: env.TELEGRAM_WEBHOOK_SECRET ? env.TELEGRAM_ADMIN_BOT_TOKEN : '',
+      chatIds: env.TELEGRAM_ADMIN_CHAT_IDS,
+      baseUrl: env.TELEGRAM_API_BASE_URL,
+      manualDispatch: core.delivery.manual,
+    },
+    app.log,
+    (token, baseUrl) => new TelegramClient({ token, baseUrl }),
+  );
+  if (admin) {
+    const adminNotifier = new AdminNotifier(core, admin.client, admin.bot, app.log);
+    events.subscribe((event) => adminNotifier.onEvent(event));
+  }
+  const adminPath = admin
+    ? registerTelegramWebhook(app, {
+        label: 'admin',
+        botToken: env.TELEGRAM_ADMIN_BOT_TOKEN,
+        secret: env.INTERNAL_API_SECRET,
+        webhookSecretToken: env.TELEGRAM_WEBHOOK_SECRET,
+        dispatcher: admin.bot,
+      })
+    : null;
 
   // Piggyback maintenance after each webhook, inline (see file header).
   app.addHook('onResponse', (req, _reply, done) => {
@@ -163,6 +182,7 @@ async function build(env: Env): Promise<FastifyInstance> {
       ? 'configured'
       : 'missing TELEGRAM_CUSTOMER_BOT_TOKEN / TELEGRAM_WEBHOOK_SECRET',
     payments: gateway.name,
+    delivery: core.delivery.provider.name,
     openapi: '/internal/v1/openapi.json',
   }));
 
@@ -220,7 +240,19 @@ async function build(env: Env): Promise<FastifyInstance> {
       return reply.status(400).send({ error: 'telegram not configured' });
     await installWebhook(telegram, env.PUBLIC_BASE_URL, telegramPath, env.TELEGRAM_WEBHOOK_SECRET);
     const me = await telegram.getMe();
-    return { webhook: 'installed', bot: `https://t.me/${me.username ?? ''}` };
+    let adminBot = 'not configured (TELEGRAM_ADMIN_BOT_TOKEN + TELEGRAM_ADMIN_CHAT_IDS)';
+    if (admin && adminPath) {
+      await installWebhook(
+        admin.client,
+        env.PUBLIC_BASE_URL,
+        adminPath,
+        env.TELEGRAM_WEBHOOK_SECRET,
+        ADMIN_COMMANDS,
+      );
+      const adminMe = await admin.client.getMe();
+      adminBot = `https://t.me/${adminMe.username ?? ''}`;
+    }
+    return { webhook: 'installed', bot: `https://t.me/${me.username ?? ''}`, adminBot };
   });
 
   // Asks Paystack to create a ₦100 checkout the same way a real order does and shows the

@@ -1,4 +1,5 @@
 import { notFound } from '../../core/domain/errors.js';
+import { kobo, type Kobo } from '../../core/domain/money.js';
 import type { Cart, CartLine, CartRepository, Tx } from '../../core/ports/index.js';
 import { pgOf } from '../client.js';
 
@@ -9,6 +10,8 @@ interface CartRow {
   address_id: string | null;
   promo_code: string | null;
   note: string | null;
+  delivery_quote_kobo: string | null;
+  delivery_quoted_at: Date | null;
 }
 
 interface LineRow {
@@ -27,7 +30,8 @@ const lineOf = (r: LineRow): CartLine => ({
   quantity: r.quantity,
 });
 
-const CART_COLS = 'id, customer_id, fulfilment, address_id, promo_code, note';
+const CART_COLS =
+  'id, customer_id, fulfilment, address_id, promo_code, note, delivery_quote_kobo, delivery_quoted_at';
 
 export class PgCartRepository implements CartRepository {
   private async withLines(tx: Tx, row: CartRow): Promise<Cart> {
@@ -42,6 +46,8 @@ export class PgCartRepository implements CartRepository {
       addressId: row.address_id,
       promoCode: row.promo_code,
       note: row.note,
+      deliveryQuoteKobo: row.delivery_quote_kobo === null ? null : kobo(row.delivery_quote_kobo),
+      deliveryQuotedAt: row.delivery_quoted_at,
       lines: lines.rows.map(lineOf),
     };
   }
@@ -133,5 +139,16 @@ export class PgCartRepository implements CartRepository {
 
   async markConverted(tx: Tx, cartId: string): Promise<void> {
     await pgOf(tx).query(`UPDATE app.carts SET status = 'converted' WHERE id = $1`, [cartId]);
+  }
+
+  async setDeliveryQuote(
+    tx: Tx,
+    cartId: string,
+    quote: { feeKobo: Kobo; at: Date } | null,
+  ): Promise<void> {
+    await pgOf(tx).query(
+      `UPDATE app.carts SET delivery_quote_kobo = $2, delivery_quoted_at = $3 WHERE id = $1`,
+      [cartId, quote?.feeKobo ?? null, quote?.at ?? null],
+    );
   }
 }

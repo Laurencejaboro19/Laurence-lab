@@ -108,6 +108,10 @@ the same secret in `.env`). Open these in order; each returns a short JSON line:
 | 4   | `https://laurence-lab-bot.vercel.app/setup/telegram?key=…` | `"webhook":"installed","bot":"https://t.me/LaurencelabBot"`                              |
 | 5   | `https://laurence-lab-bot.vercel.app/setup/paystack?key=…` | `"ok":true,"checkoutPage":"https://checkout.paystack.com/…"` — or Paystack's exact error |
 
+Since 2026-11-30 every **production** build also runs `scripts/migrate-on-deploy.mjs` after
+compiling: pending migrations are applied before the new code serves a request, and if one fails
+the build fails and the previous deployment stays live. Step 2 above is then only a check.
+
 Re-run 2 after every release that adds a migration (the response says what it applied). 3 and 4
 are safe to repeat; the seed keeps existing values.
 

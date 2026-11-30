@@ -375,11 +375,14 @@ export function registerInternalV1(app: FastifyInstance): void {
         response: { 200: S.CartQuote },
       },
     },
-    async (req) =>
-      core.uow.transaction(async (tx) => {
-        await core.cart.setFulfilment(tx, req.actor, req.params.id, S.compact(req.body));
-        return core.cart.quote(tx, req.actor, req.params.id);
-      }),
+    async (req) => {
+      await core.uow.transaction((tx) =>
+        core.cart.setFulfilment(tx, req.actor, req.params.id, S.compact(req.body)),
+      );
+      // The delivery partner's fee for this address (network; outside any transaction).
+      await core.delivery.refreshCartQuote(req.params.id);
+      return core.uow.transaction((tx) => core.cart.quote(tx, req.actor, req.params.id));
+    },
   );
 
   r.put(

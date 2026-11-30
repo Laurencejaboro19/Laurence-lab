@@ -142,6 +142,9 @@ export interface Cart {
   addressId: string | null;
   promoCode: string | null;
   note: string | null;
+  /** Fee the delivery partner quoted for this cart's address; null = use the zone fee. */
+  deliveryQuoteKobo: Kobo | null;
+  deliveryQuotedAt: Date | null;
   lines: CartLine[];
 }
 
@@ -361,6 +364,12 @@ export interface CartRepository {
     patch: Partial<Pick<Cart, 'fulfilment' | 'addressId' | 'promoCode' | 'note'>>,
   ): Promise<Cart>;
   markConverted(tx: Tx, cartId: string): Promise<void>;
+  /** Store (or clear, with null) the partner's delivery quote for the cart. */
+  setDeliveryQuote(
+    tx: Tx,
+    cartId: string,
+    quote: { feeKobo: Kobo; at: Date } | null,
+  ): Promise<void>;
 }
 
 export interface OrderListFilter {
@@ -587,13 +596,41 @@ export interface DeliveryQuote {
   quoteRef?: string;
 }
 
+export type DeliveryStatus =
+  | 'requested'
+  | 'no_rider'
+  | 'assigned'
+  | 'picked_up'
+  | 'in_transit'
+  | 'delivered'
+  | 'failed'
+  | 'cancelled';
+
+export type DeliveryProviderName = 'manual' | 'kwik' | 'mock';
+
+/** One status report from the partner, whether it arrived by webhook or by polling. */
+export interface DeliveryUpdate {
+  externalId: string;
+  status: DeliveryStatus;
+  /** Partner's id for this event, when it has one; used to drop redeliveries. */
+  eventId?: string;
+  riderName?: string;
+  riderPhone?: string;
+  trackingUrl?: string;
+  chargedKobo?: Kobo;
+  detail?: string;
+}
+
+/**
+ * The one delivery partner, behind an interface so it can be swapped without
+ * touching order logic. Pickup is always the kitchen (config/kitchen.ts) and is
+ * given to the implementation when it is built — never per call.
+ */
 export interface DeliveryProvider {
-  readonly name: 'manual' | 'kwik' | 'mock';
-  quote(input: {
-    pickup: GeoPoint;
-    dropoff: GeoPoint | null;
-    addressText: string | null;
-  }): Promise<DeliveryQuote>;
+  readonly name: DeliveryProviderName;
+  /** True when fees come from the partner's API; false = our own zone table (manual dispatch). */
+  readonly quotesLive: boolean;
+  quote(input: { dropoff: GeoPoint | null; addressText: string | null }): Promise<DeliveryQuote>;
   createTask(input: {
     orderId: string;
     orderRef: string;
@@ -601,28 +638,95 @@ export interface DeliveryProvider {
     addressText: string | null;
     customerName: string;
     customerPhone: string;
-    quoteRef?: string;
+    note?: string;
   }): Promise<{
     externalId: string;
     status: 'requested' | 'assigned' | 'no_rider';
     trackingUrl?: string;
-  }>;
-  cancelTask(externalId: string, reason: string): Promise<void>;
-  getStatus(externalId: string): Promise<{
-    status:
-      | 'requested'
-      | 'no_rider'
-      | 'assigned'
-      | 'picked_up'
-      | 'in_transit'
-      | 'delivered'
-      | 'failed'
-      | 'cancelled';
-    riderName?: string;
-    riderPhone?: string;
-    trackingUrl?: string;
     chargedKobo?: Kobo;
   }>;
+  cancelTask(externalId: string, reason: string): Promise<void>;
+  getStatus(externalId: string): Promise<Omit<DeliveryUpdate, 'externalId' | 'eventId'>>;
+  /** Authenticate a webhook call (signature or shared secret) over the RAW body. Constant-time inside. */
+  verifyWebhook(input: {
+    rawBody: Buffer;
+    headers: Record<string, string | undefined>;
+    query: Record<string, string | undefined>;
+  }): boolean;
+  /** Translate an authenticated webhook body; null = an event we do not act on. */
+  parseWebhook(payload: unknown): DeliveryUpdate | null;
+}
+
+export interface DeliveryTask {
+  id: string;
+  orderId: string;
+  provider: DeliveryProviderName;
+  /** The partner's delivery id; null until the booking call has succeeded. */
+  externalId: string | null;
+  status: DeliveryStatus;
+  quoteKobo: Kobo | null;
+  chargedKobo: Kobo | null;
+  riderName: string | null;
+  riderPhone: string | null;
+  trackingUrl: string | null;
+  failureReason: string | null;
+  /** Number of the booking attempt that will run next (1 = never tried). */
+  attempt: number;
+  nextAttemptAt: Date | null;
+  escalatedAt: Date | null;
+}
+
+export interface DeliveryRepository {
+  create(
+    tx: Tx,
+    input: {
+      orderId: string;
+      provider: DeliveryProviderName;
+      quoteKobo: Kobo | null;
+      nextAttemptAt: Date;
+    },
+  ): Promise<DeliveryTask>;
+  findLatestForOrder(tx: Tx, orderId: string): Promise<DeliveryTask | null>;
+  /** SELECT … FOR UPDATE: bookings and partner updates for one task serialise on the row. */
+  lockForUpdate(tx: Tx, id: string): Promise<DeliveryTask | null>;
+  lockByExternalId(
+    tx: Tx,
+    provider: DeliveryProviderName,
+    externalId: string,
+  ): Promise<DeliveryTask | null>;
+  update(
+    tx: Tx,
+    id: string,
+    patch: Partial<
+      Pick<
+        DeliveryTask,
+        | 'externalId'
+        | 'status'
+        | 'chargedKobo'
+        | 'riderName'
+        | 'riderPhone'
+        | 'trackingUrl'
+        | 'failureReason'
+        | 'attempt'
+        | 'nextAttemptAt'
+        | 'escalatedAt'
+      >
+    >,
+  ): Promise<DeliveryTask>;
+  /** Insert-or-ignore on (task, event id); false = this partner event was already applied. */
+  recordEvent(
+    tx: Tx,
+    input: { taskId: string; externalEventId: string; status: DeliveryStatus; payload?: unknown },
+  ): Promise<boolean>;
+  /** Tasks not yet booked with the partner whose next attempt is due. */
+  listDueForBooking(tx: Tx, now: Date, limit: number): Promise<DeliveryTask[]>;
+  /** Booked tasks still on the road that have not been heard from since `quietSince`. */
+  listInFlight(
+    tx: Tx,
+    provider: DeliveryProviderName,
+    quietSince: Date,
+    limit: number,
+  ): Promise<DeliveryTask[]>;
 }
 
 export interface Geocoder {
@@ -649,8 +753,33 @@ export type DomainEvent =
     }
   | { type: 'refund.requested'; refundId: string; orderId: string; amountKobo: Kobo }
   | { type: 'payment.flagged'; orderId?: string; kind: string; details: Record<string, unknown> }
+  /** The bank/card declined; the order is still open, so the customer can be offered a fresh link. */
+  | { type: 'payment.failed'; orderId: string; reference: string }
   | { type: 'inventory.low_stock'; itemId: string; name: string; available: number }
-  | { type: 'delivery.requested'; orderId: string };
+  | { type: 'delivery.requested'; orderId: string }
+  /** Something the customer should hear about: rider booked/assigned, tracking link available. */
+  | {
+      type: 'delivery.updated';
+      orderId: string;
+      status: DeliveryStatus;
+      trackingUrl?: string;
+      riderName?: string;
+      riderPhone?: string;
+    }
+  /**
+   * The delivery is not going to plan. The order stays paid and open; `tellCustomer`
+   * is set the first time so they hear about a delay once, `escalated` when a human
+   * must take over (book a rider by hand).
+   */
+  | {
+      type: 'delivery.problem';
+      orderId: string;
+      kind: 'booking_failed' | 'no_rider' | 'failed' | 'cancelled_by_partner' | 'cancel_failed';
+      attempt: number;
+      detail: string;
+      tellCustomer: boolean;
+      escalated: boolean;
+    };
 
 export interface EventBus {
   /** Called inside the unit of work; implementations must be transactional or outbox-based. */
